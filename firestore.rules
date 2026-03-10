@@ -1,0 +1,161 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ========== FUNÇÕES AUXILIARES ==========
+
+    // Verificar se o usuário está autenticado
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Verificar se o usuário é o dono do documento
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verificar se o usuário é admin
+    function isAdmin() {
+      return isAuthenticated() &&
+             get(/databases/$(database)/documents/users/$(request.auth.uid)).data.isAdmin == true;
+    }
+
+    // Validar dados de entrada
+    function hasValidFields(required) {
+      return request.resource.data.keys().hasAll(required);
+    }
+
+    // ========== USUÁRIOS ==========
+    match /users/{userId} {
+      // Qualquer usuário autenticado pode ler perfis
+      allow read: if isAuthenticated();
+
+      // Apenas o próprio usuário pode criar seu perfil
+      allow create: if isOwner(userId) &&
+                      hasValidFields(['email', 'name', 'balance', 'isAdmin', 'createdAt']);
+
+      // Apenas o próprio usuário pode atualizar seu perfil (exceto isAdmin)
+      allow update: if isOwner(userId) &&
+                      !request.resource.data.diff(resource.data).affectedKeys().hasAny(['isAdmin']);
+
+      // Apenas admin pode atualizar o campo isAdmin
+      allow update: if isAdmin();
+
+      // Não permitir delete de usuários
+      allow delete: if false;
+    }
+
+    // ========== ROTAS ==========
+    match /routes/{routeId} {
+      // Leitura pública (qualquer um pode ver rotas)
+      allow read: if true;
+
+      // Apenas admin pode criar/editar/deletar rotas
+      allow create: if isAdmin() &&
+                      hasValidFields(['number', 'name', 'origin', 'destination', 'price', 'active']);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ========== PARADAS ==========
+    match /stops/{stopId} {
+      // Leitura pública (qualquer um pode ver paradas)
+      allow read: if true;
+
+      // Apenas admin pode criar/editar/deletar paradas
+      allow create: if isAdmin() &&
+                      hasValidFields(['name', 'location', 'routes', 'active']);
+      allow update: if isAdmin();
+      allow delete: if isAdmin();
+    }
+
+    // ========== TRANSAÇÕES ==========
+    match /transactions/{transactionId} {
+      // Apenas o dono pode ler suas transações
+      allow read: if isAuthenticated() &&
+                     resource.data.userId == request.auth.uid;
+
+      // Sistema pode criar transações (validar que userId corresponde ao usuário autenticado)
+      allow create: if isAuthenticated() &&
+                      request.resource.data.userId == request.auth.uid &&
+                      hasValidFields(['userId', 'type', 'category', 'amount', 'timestamp', 'status']);
+
+      // Não permitir atualização ou delete de transações (imutáveis)
+      allow update, delete: if false;
+    }
+
+    // ========== VIAGENS (TRIPS) ==========
+    match /trips/{tripId} {
+      // Apenas o dono pode ler suas viagens
+      allow read: if isAuthenticated() &&
+                     resource.data.userId == request.auth.uid;
+
+      // Sistema pode criar viagens
+      allow create: if isAuthenticated() &&
+                      request.resource.data.userId == request.auth.uid &&
+                      hasValidFields(['userId', 'routeId', 'timestamp', 'status']);
+
+      // Permitir atualizar status
+      allow update: if isAuthenticated() &&
+                      resource.data.userId == request.auth.uid &&
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'cancelledAt']);
+
+      // Não permitir delete
+      allow delete: if false;
+    }
+
+    // ========== FAVORITOS ==========
+    match /favorites/{favoriteId} {
+      // Apenas o dono pode ler seus favoritos
+      allow read: if isAuthenticated() &&
+                     resource.data.userId == request.auth.uid;
+
+      // Usuário pode adicionar favoritos
+      allow create: if isAuthenticated() &&
+                      request.resource.data.userId == request.auth.uid &&
+                      hasValidFields(['userId', 'routeId', 'createdAt']);
+
+      // Usuário pode remover seus favoritos
+      allow delete: if isAuthenticated() &&
+                      resource.data.userId == request.auth.uid;
+
+      // Não permitir update (delete e recrie se necessário)
+      allow update: if false;
+    }
+
+    // ========== NOTIFICAÇÕES ==========
+    match /notifications/{notificationId} {
+      // Apenas o destinatário pode ler suas notificações
+      allow read: if isAuthenticated() &&
+                     resource.data.userId == request.auth.uid;
+
+      // Sistema/Admin pode criar notificações para usuários
+      allow create: if isAuthenticated() &&
+                      hasValidFields(['userId', 'title', 'message', 'type', 'read', 'createdAt']);
+
+      // Usuário pode marcar como lida
+      allow update: if isAuthenticated() &&
+                      resource.data.userId == request.auth.uid &&
+                      request.resource.data.diff(resource.data).affectedKeys().hasOnly(['read', 'readAt']);
+
+      // Usuário pode deletar suas notificações
+      allow delete: if isAuthenticated() &&
+                      resource.data.userId == request.auth.uid;
+    }
+
+    // ========== CONFIGURAÇÕES DO SISTEMA ==========
+    match /config/{configId} {
+      // Leitura pública (todos podem ver configurações)
+      allow read: if true;
+
+      // Apenas admin pode alterar configurações
+      allow write: if isAdmin();
+    }
+
+    // ========== BLOQUEIO PADRÃO ==========
+    // Qualquer coleção não especificada acima é bloqueada
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
